@@ -1,0 +1,28 @@
+universe                = docker
+docker_image            = pytorch/pytorch:2.4.0-cuda12.1-cudnn9-runtime
+initialdir              = /home/dani00003/CausalCGM_perturb_graph
+executable              = /bin/bash
+arguments               = /home/dani00003/CausalCGM_perturb_graph/server_scripts/perturb_graph/run_graph_sensitivity.sh $(GRAPH_FAMILY) $(GRAPH_VARIANT)
+
+output                  = /home/dani00003/CausalCGM_perturb_graph/logs/perturb_graph/$(GRAPH_FAMILY)_$(GRAPH_VARIANT).$(ClusterId).$(ProcId).out
+error                   = /home/dani00003/CausalCGM_perturb_graph/logs/perturb_graph/$(GRAPH_FAMILY)_$(GRAPH_VARIANT).$(ClusterId).$(ProcId).err
+log                     = /home/dani00003/CausalCGM_perturb_graph/logs/perturb_graph/graph_sensitivity.$(ClusterId).log
+
+request_CPUs            = 8
+request_memory          = 32G
+requirements             = UidDomain == "cs.uni-saarland.de"
++WantGPUHomeMounted      = true
+
+queue GRAPH_FAMILY, GRAPH_VARIANT from (
+    supplied 0
+    topology 1
+    topology 2
+    topology 3
+    topology 4
+    topology 5
+    density 1
+    density 2
+    density 3
+    density 4
+    density 5
+)

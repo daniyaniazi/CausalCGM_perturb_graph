@@ -28,7 +28,10 @@ gamma = 1
 index_perturb = {'dsprites': [3], 'checkmark': [1], 'celeba': [2]} # should be all parents of the index block
 index_block = {'dsprites': [1], 'checkmark': [2], 'celeba': [0, 1]} # should be the index of the children of the index perturb and should be an ancestor of the label (last concept in the graph)
 
-datasets = ['checkmark', 'dsprites', 'celeba']
+datasets = [name.strip() for name in os.environ.get('CGM_DATASETS', 'checkmark,dsprites,celeba').split(',') if name.strip()]
+unknown_datasets = set(datasets) - {'checkmark', 'dsprites', 'celeba'}
+if unknown_datasets:
+    raise ValueError(f"Unknown dataset(s) in CGM_DATASETS: {sorted(unknown_datasets)}")
 epochs = {'dsprites': 200, 'checkmark': 350, 'celeba': 40}
 no_out_task = {'dsprites': True, 'checkmark': True, 'celeba': False}
 
