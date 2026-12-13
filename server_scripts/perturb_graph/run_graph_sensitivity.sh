@@ -20,20 +20,18 @@ done
 
 cd "$PROJECT_ROOT"
 export PATH="$CONDA_ENV_BIN:$PATH"
-BASE_KIND="${1:?Usage: run_graph_sensitivity.sh supplied|learned baseline|topology|density VARIANT}"
-GRAPH_FAMILY="${2:?Usage: run_graph_sensitivity.sh supplied|learned baseline|topology|density VARIANT}"
-GRAPH_VARIANT="${3:?Usage: run_graph_sensitivity.sh supplied|learned baseline|topology|density VARIANT}"
+BASE_KIND="${1:?Usage: run_graph_sensitivity.sh supplied|learned topology|density VARIANT}"
+GRAPH_FAMILY="${2:?Usage: run_graph_sensitivity.sh supplied|learned topology|density VARIANT}"
+GRAPH_VARIANT="${3:?Usage: run_graph_sensitivity.sh supplied|learned topology|density VARIANT}"
 if [[ "$BASE_KIND" != "supplied" && "$BASE_KIND" != "learned" ]]; then
     echo "ERROR: base kind must be supplied or learned" >&2
     exit 2
 fi
-if [[ "$GRAPH_FAMILY" != "baseline" && "$GRAPH_FAMILY" != "topology" && "$GRAPH_FAMILY" != "density" ]]; then
-    echo "ERROR: graph family must be baseline, topology, or density" >&2
+if [[ "$GRAPH_FAMILY" != "topology" && "$GRAPH_FAMILY" != "density" ]]; then
+    echo "ERROR: graph family must be topology or density" >&2
     exit 2
 fi
-if [[ "$GRAPH_FAMILY" == "baseline" ]]; then
-    [[ "$GRAPH_VARIANT" == "0" ]] || { echo "ERROR: baseline variant must be 0" >&2; exit 2; }
-elif ! [[ "$GRAPH_VARIANT" =~ ^[1-5]$ ]]; then
+if ! [[ "$GRAPH_VARIANT" =~ ^[1-5]$ ]]; then
     echo "ERROR: perturbed graph variant must be an integer from 1 to 5" >&2
     exit 2
 fi
@@ -44,7 +42,7 @@ fi
 
 echo "HOST=$(hostname)"
 echo "PROJECT_ROOT=$PROJECT_ROOT"
-echo "Base graph=$BASE_KIND; perturbation=$GRAPH_FAMILY variant=$GRAPH_VARIANT; model seeds=0..4"
+echo "Base graph=$BASE_KIND; perturbation=$GRAPH_FAMILY variant=$GRAPH_VARIANT; model seed=0"
 "$PYTHON_BIN" -V
 "$PYTHON_BIN" -c "import torch, pytorch_lightning, torchvision; print('torch=', torch.__version__, 'cuda=', torch.cuda.is_available(), 'lightning=', pytorch_lightning.__version__)"
 ARGS=(

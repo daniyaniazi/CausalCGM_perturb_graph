@@ -14,7 +14,6 @@ requirements             = UidDomain == "cs.uni-saarland.de"
 +WantGPUHomeMounted      = true
 
 queue BASE_KIND, GRAPH_FAMILY, GRAPH_VARIANT from (
-    supplied baseline 0
     supplied topology 1
     supplied topology 2
     supplied topology 3
@@ -25,7 +24,6 @@ queue BASE_KIND, GRAPH_FAMILY, GRAPH_VARIANT from (
     supplied density 3
     supplied density 4
     supplied density 5
-    learned baseline 0
     learned topology 1
     learned topology 2
     learned topology 3

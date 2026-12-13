@@ -26,7 +26,7 @@ from causalcgm.utils import cace_score, compute_pns_matrix, interventions_from_r
 
 
 DENSITY_MULTIPLIERS = [0.50, 0.75, 1.25, 1.50, 1.75]
-MODEL_SEEDS = range(5)
+MODEL_SEEDS = [0]
 METRIC_FIELDS = [
     "base_kind", "family", "variant", "model", "seed", "graph_edges", "graph_density",
     "joint_accuracy", "concept_accuracy", "task_accuracy",
@@ -243,7 +243,7 @@ def fit_and_score(graph: np.ndarray, base_kind: str, family: str, variant_name: 
 
 
 def save_intervention_curves(rows: list[dict], variant_name: str, output_root: Path) -> None:
-    """Write per-seed intervention points and plot seed-averaged curves."""
+    """Write intervention points and plot curves for the recorded model seeds."""
     curve_fields = {
         "concepts": "acc_int_only_concept",
         "task": "acc_int_only_label",
@@ -313,15 +313,13 @@ def save_intervention_curves(rows: list[dict], variant_name: str, output_root: P
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base-kind", choices=["supplied", "learned"], required=True)
-    parser.add_argument("--family", choices=["baseline", "topology", "density"], required=True)
-    parser.add_argument("--variant", type=int, choices=range(0, 6), required=True)
+    parser.add_argument("--family", choices=["topology", "density"], required=True)
+    parser.add_argument("--variant", type=int, choices=range(1, 6), required=True)
     parser.add_argument("--base-graph", type=Path)
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--output-root", type=Path, required=True)
     args = parser.parse_args()
-    if args.family == "baseline":
-        variant_name = "baseline"
-    elif args.family == "topology":
+    if args.family == "topology":
         variant_name = f"topology_{args.variant}"
     else:
         variant_name = f"density_{args.variant}_{str(DENSITY_MULTIPLIERS[args.variant - 1]).replace('.', 'p')}x"
@@ -334,13 +332,7 @@ def main() -> None:
         base_graph = (np.load(args.base_graph) > 0.01).astype(np.int64)
     if not is_dag(base_graph):
         raise ValueError(f"The {args.base_kind} CelebA graph must be a DAG")
-    if args.family == "baseline":
-        graph = base_graph
-        graph_dir = args.output_root / "graphs"
-        graph_dir.mkdir(parents=True, exist_ok=True)
-        np.save(graph_dir / "base.npy", graph)
-    else:
-        graph, variant_name = load_graph(args.family, args.variant, args.output_root, base_graph)
+    graph, variant_name = load_graph(args.family, args.variant, args.output_root, base_graph)
     label_names = load_dag("celeba")[2]
     plot_dir = args.output_root / "heatmaps"
     plot_dir.mkdir(parents=True, exist_ok=True)
