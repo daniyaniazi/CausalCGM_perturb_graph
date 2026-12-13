@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarize graph-variant CSVs and changes from the supplied-graph baseline."""
+"""Summarize graph variants and changes from the selected source-graph baseline."""
 
 import argparse
 import json
@@ -26,10 +26,10 @@ def summarize(input_dir: Path, output_file: Path) -> pd.DataFrame:
     if not frames:
         raise FileNotFoundError(f"No graph result CSVs found in {input_dir}")
     data = pd.concat(frames, ignore_index=True)
-    if "supplied" not in set(data["variant"]):
-        raise ValueError("The supplied baseline is missing; wait for its job to finish")
+    if "baseline" not in set(data["variant"]):
+        raise ValueError("The baseline is missing; wait for its job to finish")
 
-    baseline = data[data["variant"] == "supplied"]
+    baseline = data[data["variant"] == "baseline"]
     rows = []
     for variant, group in data.groupby("variant", sort=False):
         for metric in SCALAR_METRICS:
@@ -40,7 +40,7 @@ def summarize(input_dir: Path, output_file: Path) -> pd.DataFrame:
                 "metric": metric,
                 "mean": float(values.mean()) if len(values) else np.nan,
                 "std": float(values.std(ddof=1)) if len(values) > 1 else 0.0,
-                "delta_vs_supplied": float(values.mean() - base_values.mean()) if len(values) and len(base_values) else np.nan,
+                "delta_vs_baseline": float(values.mean() - base_values.mean()) if len(values) and len(base_values) else np.nan,
             })
         for metric in VECTOR_METRICS:
             parsed = [json.loads(value) for value in group[metric].dropna()]
@@ -61,7 +61,7 @@ def summarize(input_dir: Path, output_file: Path) -> pd.DataFrame:
                         "metric": f"{metric}_{part_name}[{index}]",
                         "mean": float(values.mean()),
                         "std": float(values.std(ddof=1)) if len(values) > 1 else 0.0,
-                        "delta_vs_supplied": float(values.mean() - base_values.mean()) if len(base_values) else np.nan,
+                        "delta_vs_baseline": float(values.mean() - base_values.mean()) if len(base_values) else np.nan,
                     })
     summary = pd.DataFrame(rows)
     output_file.parent.mkdir(parents=True, exist_ok=True)
@@ -71,8 +71,8 @@ def summarize(input_dir: Path, output_file: Path) -> pd.DataFrame:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--input-dir", type=Path, default=Path("results/celeba_graph_sensitivity/metrics"))
-    parser.add_argument("--output", type=Path, default=Path("results/celeba_graph_sensitivity/summary.csv"))
+    parser.add_argument("--input-dir", type=Path, default=Path("results/celeba_graph_sensitivity/learned/metrics"))
+    parser.add_argument("--output", type=Path, default=Path("results/celeba_graph_sensitivity/learned/summary.csv"))
     args = parser.parse_args()
     result = summarize(args.input_dir, args.output)
     print(result.to_string(index=False))

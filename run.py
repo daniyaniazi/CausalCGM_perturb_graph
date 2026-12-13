@@ -137,9 +137,16 @@ for dataset in datasets:
                 # if model.__class__.__name__ == 'CausalCBM':
                 model.concept_embedder.compute_parent_indices()
                 dag = model.concept_embedder.dag
-                print(model.concept_embedder.eq_model.fc1_to_adj())
+                learned_weights = model.concept_embedder.eq_model.fc1_to_adj().detach().cpu().numpy()
                 print(dag)
-                # dag = model.concept_embedder.eq_model.fc1_to_adj().detach().cpu().numpy()
+                if dataset == 'celeba' and model_name == 'CausalCGM':
+                    learned_graph_dir = os.path.join(results_dir, 'learned_graphs')
+                    os.makedirs(learned_graph_dir, exist_ok=True)
+                    # Preserve both the post-pruning weighted DAG and its binary edge pattern.
+                    np.save(os.path.join(learned_graph_dir, f'learned_weights_seed_{seed}.npy'), np.asarray(dag, dtype=np.float32))
+                    learned_graph = (np.asarray(dag) > 0.01).astype(np.int64)
+                    np.save(os.path.join(learned_graph_dir, f'learned_graph_seed_{seed}.npy'), learned_graph)
+                    np.save(os.path.join(learned_graph_dir, f'learned_fc1_adjacency_seed_{seed}.npy'), learned_weights.astype(np.float32))
                 plt.figure(figsize=(4, 4))
                 plt.title(f'{dataset} DAG')
                 dag_tmp = (dag > 0.01).astype(float)

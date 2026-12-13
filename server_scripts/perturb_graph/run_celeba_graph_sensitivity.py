@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Train CausalCGM with reproducible CelebA supplied-graph perturbations."""
+"""Train fixed-graph CausalCGM runs on supplied and learned CelebA DAG variants."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ from causalcgm.utils import cace_score, compute_pns_matrix, interventions_from_r
 DENSITY_MULTIPLIERS = [0.50, 0.75, 1.25, 1.50, 1.75]
 MODEL_SEEDS = range(5)
 METRIC_FIELDS = [
-    "family", "variant", "model", "seed", "graph_edges", "graph_density",
+    "base_kind", "family", "variant", "model", "seed", "graph_edges", "graph_density",
     "joint_accuracy", "concept_accuracy", "task_accuracy",
     "task_accuracy_perturb", "task_accuracy_perturb_block",
     "cace", "cace_block", "acc_int", "acc_int_only_concept",
@@ -57,7 +57,7 @@ def make_topology_variant(base: np.ndarray, seed: int) -> np.ndarray:
     graph = base.copy().astype(np.int64)
     edges = [tuple(map(int, e)) for e in np.argwhere(graph == 1)]
     if len(edges) < 2:
-        raise ValueError("The supplied graph needs at least two edges to rewire")
+        raise ValueError("The source graph needs at least two edges to rewire")
     accepted = 0
     attempts = 0
     target = max(10, len(edges) * 4)
@@ -126,11 +126,10 @@ def make_density_variant(base: np.ndarray, variant: int, seed: int) -> np.ndarra
     return graph
 
 
-def load_graph(family: str, variant: int, output_root: Path) -> tuple[np.ndarray, str]:
-    base_tensor, _, _ = load_dag("celeba")
-    base = base_tensor.numpy().astype(np.int64)
+def load_graph(family: str, variant: int, output_root: Path, base_graph: np.ndarray) -> tuple[np.ndarray, str]:
+    base = (np.asarray(base_graph) > 0).astype(np.int64)
     if not is_dag(base):
-        raise ValueError("The supplied CelebA graph in load_dag is not a DAG")
+        raise ValueError("The learned CelebA graph must be a DAG")
     if family == "topology":
         graph = make_topology_variant(base, 42000 + variant)
         name = f"topology_{variant}"
@@ -140,11 +139,11 @@ def load_graph(family: str, variant: int, output_root: Path) -> tuple[np.ndarray
     graph_dir = output_root / "graphs"
     graph_dir.mkdir(parents=True, exist_ok=True)
     np.save(graph_dir / f"{name}.npy", graph)
-    np.save(graph_dir / "supplied.npy", base)
+    np.save(graph_dir / "base.npy", base)
     return graph, name
 
 
-def fit_and_score(graph: np.ndarray, family: str, variant_name: str, seed: int, data_root: Path, output_root: Path) -> dict:
+def fit_and_score(graph: np.ndarray, base_kind: str, family: str, variant_name: str, seed: int, data_root: Path, output_root: Path) -> dict:
     seed_everything(seed, workers=True)
     (x_train, c_train, y_train, x_test, c_test, y_test, _, _, label_names) = load_preprocessed_data(str(data_root))
     n = x_train.shape[0]
@@ -220,6 +219,7 @@ def fit_and_score(graph: np.ndarray, family: str, variant_name: str, seed: int, 
     pns_values = [value[0] for row in pns for value in row if isinstance(value, tuple)]
 
     row = {
+        "base_kind": base_kind,
         "family": family,
         "variant": variant_name,
         "model": "CausalCGM_given",
@@ -312,31 +312,41 @@ def save_intervention_curves(rows: list[dict], variant_name: str, output_root: P
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--family", choices=["supplied", "topology", "density"], required=True)
+    parser.add_argument("--base-kind", choices=["supplied", "learned"], required=True)
+    parser.add_argument("--family", choices=["baseline", "topology", "density"], required=True)
     parser.add_argument("--variant", type=int, choices=range(0, 6), required=True)
+    parser.add_argument("--base-graph", type=Path)
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--output-root", type=Path, required=True)
     args = parser.parse_args()
-    if args.family == "supplied":
-        variant_name = "supplied"
+    if args.family == "baseline":
+        variant_name = "baseline"
     elif args.family == "topology":
         variant_name = f"topology_{args.variant}"
     else:
         variant_name = f"density_{args.variant}_{str(DENSITY_MULTIPLIERS[args.variant - 1]).replace('.', 'p')}x"
-    if args.family == "supplied":
+    if args.base_kind == "supplied":
         base_tensor, _, _ = load_dag("celeba")
-        graph = base_tensor.numpy().astype(np.int64)
+        base_graph = base_tensor.numpy().astype(np.int64)
+    else:
+        if args.base_graph is None:
+            parser.error("--base-graph is required when --base-kind=learned")
+        base_graph = (np.load(args.base_graph) > 0.01).astype(np.int64)
+    if not is_dag(base_graph):
+        raise ValueError(f"The {args.base_kind} CelebA graph must be a DAG")
+    if args.family == "baseline":
+        graph = base_graph
         graph_dir = args.output_root / "graphs"
         graph_dir.mkdir(parents=True, exist_ok=True)
-        np.save(graph_dir / "supplied.npy", graph)
+        np.save(graph_dir / "base.npy", graph)
     else:
-        graph, variant_name = load_graph(args.family, args.variant, args.output_root)
+        graph, variant_name = load_graph(args.family, args.variant, args.output_root, base_graph)
     label_names = load_dag("celeba")[2]
     plot_dir = args.output_root / "heatmaps"
     plot_dir.mkdir(parents=True, exist_ok=True)
     plt.figure(figsize=(7, 6))
     sns.heatmap(graph, xticklabels=label_names, yticklabels=label_names, cmap="coolwarm", cbar=True, vmin=0, vmax=1)
-    plt.title(f"CelebA supplied graph: {variant_name}")
+    plt.title(f"CelebA {args.base_kind} graph: {variant_name}")
     plt.tight_layout()
     plt.savefig(plot_dir / f"{variant_name}.pdf")
     plt.close()
@@ -344,7 +354,7 @@ def main() -> None:
     metric_dir = args.output_root / "metrics"
     metric_dir.mkdir(parents=True, exist_ok=True)
     output_csv = metric_dir / f"{variant_name}.csv"
-    rows = [fit_and_score(graph, args.family, variant_name, seed, args.data_root, args.output_root) for seed in MODEL_SEEDS]
+    rows = [fit_and_score(graph, args.base_kind, args.family, variant_name, seed, args.data_root, args.output_root) for seed in MODEL_SEEDS]
     with output_csv.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=METRIC_FIELDS)
         writer.writeheader()
