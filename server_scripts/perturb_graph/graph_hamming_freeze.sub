@@ -1,0 +1,42 @@
+universe                = docker
+docker_image            = pytorch/pytorch:2.4.0-cuda12.1-cudnn9-runtime
+initialdir              = /home/dani00003/CausalCGM_perturb_graph
+executable              = /bin/bash
+arguments               = /home/dani00003/CausalCGM_perturb_graph/server_scripts/perturb_graph/run_graph_hamming_freeze.sh $(HAMMING_PERCENT) $(FREEZE_MODE)
+
+output                  = /home/dani00003/CausalCGM_perturb_graph/logs/perturb_graph/component_freezing_$(FREEZE_MODE)_$(HAMMING_PERCENT).$(ClusterId).$(ProcId).out
+error                   = /home/dani00003/CausalCGM_perturb_graph/logs/perturb_graph/component_freezing_$(FREEZE_MODE)_$(HAMMING_PERCENT).$(ClusterId).$(ProcId).err
+log                     = /home/dani00003/CausalCGM_perturb_graph/logs/perturb_graph/component_freezing.$(ClusterId).log
+
+request_CPUs            = 8
+request_memory          = 32G
+requirements             = UidDomain == "cs.uni-saarland.de"
++WantGPUHomeMounted      = true
+
+queue HAMMING_PERCENT, FREEZE_MODE from (
+    0 resnet_only
+    20 resnet_only
+    50 resnet_only
+    80 resnet_only
+    100 resnet_only
+    0 resnet_encoder
+    20 resnet_encoder
+    50 resnet_encoder
+    80 resnet_encoder
+    100 resnet_encoder
+    0 resnet_encoder_generators
+    20 resnet_encoder_generators
+    50 resnet_encoder_generators
+    80 resnet_encoder_generators
+    100 resnet_encoder_generators
+    0 resnet_encoder_predictors
+    20 resnet_encoder_predictors
+    50 resnet_encoder_predictors
+    80 resnet_encoder_predictors
+    100 resnet_encoder_predictors
+    0 resnet_encoder_generators_predictors
+    20 resnet_encoder_generators_predictors
+    50 resnet_encoder_generators_predictors
+    80 resnet_encoder_generators_predictors
+    100 resnet_encoder_generators_predictors
+)

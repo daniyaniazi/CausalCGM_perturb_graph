@@ -32,9 +32,13 @@ from causalcgm.utils import cace_score, compute_pns_matrix, interventions_from_r
 
 
 DENSITY_MULTIPLIERS = [0.50, 0.75, 1.25, 1.50, 1.75]
+HAMMING_REPLACEMENT_PCTS = [0, 20, 50, 80, 100]
 MODEL_SEEDS = [0]
+FREEZE_MODES = ["resnet_only", "resnet_encoder", "resnet_encoder_generators", "resnet_encoder_predictors", "resnet_encoder_generators_predictors"]
 METRIC_FIELDS = [
     "base_kind", "family", "variant", "model", "seed", "graph_edges", "graph_density",
+    "freeze_mode", "freeze_feature_encoder", "freeze_context_generators", "freeze_graph_equations", "freeze_predictors",
+    "graph_edge_replacements", "graph_hamming_cells", "graph_hamming_pct",
     "joint_accuracy", "concept_accuracy", "task_accuracy",
     "task_accuracy_perturb", "task_accuracy_perturb_block",
     "cace", "cace_block", "acc_int", "acc_int_only_concept",
@@ -132,11 +136,67 @@ def make_density_variant(base: np.ndarray, variant: int, seed: int) -> np.ndarra
     return graph
 
 
-def load_graph(family: str, variant: int, output_root: Path, base_graph: np.ndarray) -> tuple[np.ndarray, str]:
+def make_hamming_variant(base: np.ndarray, percent: int, seed: int) -> tuple[np.ndarray, int]:
+    """Replace a requested fraction of source edges while preserving edge count and DAG-ness.
+
+    Percentage is measured against the number of source edges replaced. Each replacement
+    flips two adjacency cells (remove one edge, add one edge).
+    """
+    base = (np.asarray(base) > 0).astype(np.int64)
+    if not is_dag(base):
+        raise ValueError("The supplied CelebA graph must be a DAG")
+    rng = np.random.default_rng(seed)
+    original_edges = [tuple(map(int, e)) for e in np.argwhere(base == 1)]
+    replacements = int(round(len(original_edges) * percent / 100))
+    if replacements == 0:
+        return base.copy(), 0
+
+    indegree = base.sum(axis=0).astype(int).tolist()
+    queue = [i for i, degree in enumerate(indegree) if degree == 0]
+    order = []
+    while queue:
+        node = queue.pop(0)
+        order.append(node)
+        for child in np.flatnonzero(base[node]):
+            indegree[child] -= 1
+            if indegree[child] == 0:
+                queue.append(int(child))
+    if len(order) != base.shape[0]:
+        raise ValueError("The supplied CelebA graph is not acyclic")
+    # Keep the final task node as a sink.
+    order = [node for node in order if node != base.shape[0] - 1] + [base.shape[0] - 1]
+    original_set = set(original_edges)
+    additions = [(order[i], order[j]) for i in range(base.shape[0] - 1)
+                 for j in range(i + 1, base.shape[0])
+                 if (order[i], order[j]) not in original_set]
+    if replacements > min(len(original_edges), len(additions)):
+        raise ValueError(
+            f"Cannot replace {replacements} of {len(original_edges)} edges while preserving a DAG"
+        )
+    removed_indices = rng.choice(len(original_edges), size=replacements, replace=False)
+    added_indices = rng.choice(len(additions), size=replacements, replace=False)
+    graph = base.copy()
+    for index in removed_indices:
+        graph[original_edges[int(index)]] = 0
+    for index in added_indices:
+        graph[additions[int(index)]] = 1
+    if graph.sum() != base.sum() or not is_dag(graph) or graph[-1].any():
+        raise RuntimeError("Hamming variant violated edge-count or DAG/task-sink constraints")
+    if int(np.count_nonzero(graph != base)) != 2 * replacements:
+        raise RuntimeError("Hamming variant does not have the requested adjacency distance")
+    return graph, replacements
+
+
+def load_graph(family: str, variant: int, output_root: Path, base_graph: np.ndarray) -> tuple[np.ndarray, str, int]:
     base = (np.asarray(base_graph) > 0).astype(np.int64)
     if not is_dag(base):
         raise ValueError("The learned CelebA graph must be a DAG")
-    if family == "topology":
+    replacements = 0
+    if family == "hamming":
+        percent = HAMMING_REPLACEMENT_PCTS[variant - 1]
+        graph, replacements = make_hamming_variant(base, percent, 62000 + variant)
+        name = f"graph_{percent:02d}"
+    elif family == "topology":
         graph = make_topology_variant(base, 42000 + variant)
         name = f"topology_{variant}"
     else:
@@ -146,10 +206,10 @@ def load_graph(family: str, variant: int, output_root: Path, base_graph: np.ndar
     graph_dir.mkdir(parents=True, exist_ok=True)
     np.save(graph_dir / f"{name}.npy", graph)
     np.save(graph_dir / "base.npy", base)
-    return graph, name
+    return graph, name, replacements
 
 
-def fit_and_score(graph: np.ndarray, base_kind: str, family: str, variant_name: str, seed: int, data_root: Path, output_root: Path) -> dict:
+def fit_and_score(graph: np.ndarray, base_kind: str, family: str, variant_name: str, seed: int, data_root: Path, output_root: Path, freeze_mode: str = "resnet_only", graph_edge_replacements: int = 0, graph_hamming_pct: float = 0.0) -> dict:
     seed_everything(seed, workers=True)
     (x_train, c_train, y_train, x_test, c_test, y_test, _, _, label_names) = load_preprocessed_data(str(data_root))
     n = x_train.shape[0]
@@ -170,6 +230,24 @@ def fit_and_score(graph: np.ndarray, base_kind: str, family: str, variant_name: 
         raise ValueError(f"Graph shape {graph.shape} does not match model symbols {n_concepts + n_classes}")
     model.concept_embedder.eq_model.fc1.weight = torch.nn.Parameter(torch.from_numpy(graph).float(), requires_grad=False)
     model.concept_embedder.eq_model.edges_to_check = []
+    freeze_encoder = freeze_mode != "resnet_only"
+    freeze_generators = freeze_mode in {"resnet_encoder_generators", "resnet_encoder_generators_predictors"}
+    freeze_predictors = freeze_mode in {"resnet_encoder_predictors", "resnet_encoder_generators_predictors"}
+    freeze_equations = freeze_mode == "resnet_encoder_generators_predictors"
+    if freeze_encoder:
+        for parameter in model.encoder.parameters():
+            parameter.requires_grad = False
+    if freeze_generators:
+        for parameter in model.concept_embedder.concept_context_generators.parameters():
+            parameter.requires_grad = False
+    if freeze_predictors:
+        for module in (model.concept_embedder.concept_prob_predictor,
+                       model.concept_embedder.concept_prob_predictor_post):
+            for parameter in module.parameters():
+                parameter.requires_grad = False
+    if freeze_equations:
+        for parameter in model.concept_embedder.eq_model.parameters():
+            parameter.requires_grad = False
 
     checkpoint_dir = output_root / "checkpoints" / family / variant_name / f"seed_{seed}"
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
@@ -232,6 +310,14 @@ def fit_and_score(graph: np.ndarray, base_kind: str, family: str, variant_name: 
         "seed": seed,
         "graph_edges": int(graph.sum()),
         "graph_density": float(graph.sum() / (graph.shape[0] * (graph.shape[0] - 1) / 2)),
+        "freeze_mode": freeze_mode,
+        "freeze_feature_encoder": freeze_encoder,
+        "freeze_context_generators": freeze_generators,
+        "freeze_graph_equations": freeze_equations,
+        "freeze_predictors": freeze_predictors,
+        "graph_edge_replacements": graph_edge_replacements,
+        "graph_hamming_cells": 2 * graph_edge_replacements if family == "hamming" else 0,
+        "graph_hamming_pct": graph_hamming_pct,
         "joint_accuracy": float(accuracy_score(s_test.numpy().ravel(), prediction.numpy().ravel() > 0.5)),
         "concept_accuracy": float(accuracy_score(c_test.numpy().ravel(), prediction[:, :-1].numpy().ravel() > 0.5)),
         "task_accuracy": float(accuracy_score(y_test.numpy().ravel(), prediction[:, -1].numpy().ravel() > 0.5)),
@@ -319,13 +405,20 @@ def save_intervention_curves(rows: list[dict], variant_name: str, output_root: P
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base-kind", choices=["supplied", "learned"], required=True)
-    parser.add_argument("--family", choices=["topology", "density"], required=True)
+    parser.add_argument("--family", choices=["topology", "density", "hamming"], required=True)
     parser.add_argument("--variant", type=int, choices=range(1, 6), required=True)
     parser.add_argument("--base-graph", type=Path)
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--output-root", type=Path, required=True)
+    parser.add_argument("--freeze-feature-encoder", action="store_true")
+    parser.add_argument("--freeze-mode", choices=FREEZE_MODES, default=None)
     args = parser.parse_args()
-    if args.family == "topology":
+    replacements = 0
+    hamming_pct = 0.0
+    if args.family == "hamming":
+        hamming_pct = HAMMING_REPLACEMENT_PCTS[args.variant - 1]
+        variant_name = f"graph_{hamming_pct:02d}"
+    elif args.family == "topology":
         variant_name = f"topology_{args.variant}"
     else:
         variant_name = f"density_{args.variant}_{str(DENSITY_MULTIPLIERS[args.variant - 1]).replace('.', 'p')}x"
@@ -338,7 +431,9 @@ def main() -> None:
         base_graph = (np.load(args.base_graph) > 0.01).astype(np.int64)
     if not is_dag(base_graph):
         raise ValueError(f"The {args.base_kind} CelebA graph must be a DAG")
-    graph, variant_name = load_graph(args.family, args.variant, args.output_root, base_graph)
+    graph, variant_name, replacements = load_graph(args.family, args.variant, args.output_root, base_graph)
+    if args.family == "hamming" and base_graph.sum():
+        hamming_pct = 100.0 * replacements / float(base_graph.sum())
     label_names = load_dag("celeba")[2]
     plot_dir = args.output_root / "heatmaps"
     plot_dir.mkdir(parents=True, exist_ok=True)
@@ -352,7 +447,11 @@ def main() -> None:
     metric_dir = args.output_root / "metrics"
     metric_dir.mkdir(parents=True, exist_ok=True)
     output_csv = metric_dir / f"{variant_name}.csv"
-    rows = [fit_and_score(graph, args.base_kind, args.family, variant_name, seed, args.data_root, args.output_root) for seed in MODEL_SEEDS]
+    freeze_mode = args.freeze_mode or ("resnet_encoder" if args.freeze_feature_encoder else "resnet_only")
+    rows = [fit_and_score(graph, args.base_kind, args.family, variant_name, seed, args.data_root, args.output_root,
+                          freeze_mode=freeze_mode,
+                          graph_edge_replacements=replacements, graph_hamming_pct=hamming_pct)
+            for seed in MODEL_SEEDS]
     with output_csv.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=METRIC_FIELDS)
         writer.writeheader()
