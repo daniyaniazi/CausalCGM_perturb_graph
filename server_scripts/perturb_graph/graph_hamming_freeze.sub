@@ -10,6 +10,7 @@ log                     = /home/dani00003/CausalCGM_perturb_graph/logs/perturb_g
 
 request_CPUs            = 8
 request_memory          = 32G
+request_gpus            = 1
 requirements             = UidDomain == "cs.uni-saarland.de"
 +WantGPUHomeMounted      = true
 
