@@ -96,7 +96,7 @@ def make_topology_variant(base: np.ndarray, seed: int) -> np.ndarray:
 
 
 def make_density_variant(base: np.ndarray, variant: int, seed: int) -> np.ndarray:
-    """Change edge count while preserving a DAG order and the task sink."""
+    """Change edge count while preserving a valid topological order."""
     multiplier = DENSITY_MULTIPLIERS[variant - 1]
     rng = np.random.default_rng(seed)
     graph = base.copy().astype(np.int64)
@@ -115,8 +115,6 @@ def make_density_variant(base: np.ndarray, variant: int, seed: int) -> np.ndarra
                 queue.append(int(child))
     if len(order) != n:
         raise ValueError("Supplied CelebA graph is not acyclic")
-    # Keep the final task node as a sink, as in the repository's graph.
-    order = [node for node in order if node != n - 1] + [n - 1]
     possible = [(order[i], order[j]) for i in range(n - 1) for j in range(i + 1, n)]
     current = [tuple(map(int, e)) for e in np.argwhere(graph == 1)]
     if edge_count < len(current):
@@ -131,8 +129,8 @@ def make_density_variant(base: np.ndarray, variant: int, seed: int) -> np.ndarra
         add = rng.choice(len(absent), size=requested, replace=False)
         for i in add:
             graph[absent[int(i)]] = 1
-    if graph[-1].any() or not is_dag(graph):
-        raise RuntimeError("Density variant violated DAG/task-sink constraints")
+    if not is_dag(graph):
+        raise RuntimeError("Density variant violated DAG constraint")
     return graph
 
 
@@ -163,8 +161,8 @@ def make_hamming_variant(base: np.ndarray, percent: int, seed: int) -> tuple[np.
                 queue.append(int(child))
     if len(order) != base.shape[0]:
         raise ValueError("The supplied CelebA graph is not acyclic")
-    # Keep the final task node as a sink.
-    order = [node for node in order if node != base.shape[0] - 1] + [base.shape[0] - 1]
+    # Use the graph's actual topological order. The supplied CelebA adjacency
+    # does not make the final task symbol a sink, so do not impose that constraint.
     original_set = set(original_edges)
     additions = [(order[i], order[j]) for i in range(base.shape[0] - 1)
                  for j in range(i + 1, base.shape[0])
@@ -180,8 +178,8 @@ def make_hamming_variant(base: np.ndarray, percent: int, seed: int) -> tuple[np.
         graph[original_edges[int(index)]] = 0
     for index in added_indices:
         graph[additions[int(index)]] = 1
-    if graph.sum() != base.sum() or not is_dag(graph) or graph[-1].any():
-        raise RuntimeError("Hamming variant violated edge-count or DAG/task-sink constraints")
+    if graph.sum() != base.sum() or not is_dag(graph):
+        raise RuntimeError("Hamming variant violated edge-count or DAG constraints")
     if int(np.count_nonzero(graph != base)) != 2 * replacements:
         raise RuntimeError("Hamming variant does not have the requested adjacency distance")
     return graph, replacements
