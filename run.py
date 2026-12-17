@@ -97,7 +97,14 @@ for dataset in datasets:
             # checkpoint_callback = pl.callbacks.ModelCheckpoint(monitor="val_loss")
             print(f'Training {model_name} with seed {seed+1}/{n_seeds}...')
 
-            checkpoint_callback = pl.callbacks.ModelCheckpoint(monitor="val_concept_accuracy", mode="max", save_weights_only=True)
+            checkpoint_dir = os.path.join(results_dir, 'checkpoints', model_name, f'seed_{seed}')
+            os.makedirs(checkpoint_dir, exist_ok=True)
+            checkpoint_callback = pl.callbacks.ModelCheckpoint(
+                dirpath=checkpoint_dir,
+                monitor="val_concept_accuracy",
+                mode="max",
+                save_weights_only=True,
+            )
             if model_name.endswith('given') and dag_init is not None:
                 model.concept_embedder.eq_model.fc1.weight = torch.nn.Parameter(dag_init, requires_grad=False)
                 model.concept_embedder.eq_model.edges_to_check = to_check
