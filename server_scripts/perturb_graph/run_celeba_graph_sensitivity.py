@@ -231,7 +231,10 @@ def fit_and_score(graph: np.ndarray, base_kind: str, family: str, variant_name: 
     freeze_encoder = freeze_mode != "resnet_only"
     freeze_generators = freeze_mode in {"resnet_encoder_generators", "resnet_encoder_generators_predictors"}
     freeze_predictors = freeze_mode in {"resnet_encoder_predictors", "resnet_encoder_generators_predictors"}
-    freeze_equations = freeze_mode == "resnet_encoder_generators_predictors"
+    # Graph-equation networks remain trainable in every ablation. The final
+    # mode freezes the encoder, context generators, and predictors, leaving
+    # these equations as the only trainable component.
+    freeze_equations = False
     if freeze_encoder:
         for parameter in model.encoder.parameters():
             parameter.requires_grad = False
@@ -257,7 +260,7 @@ def fit_and_score(graph: np.ndarray, base_kind: str, family: str, variant_name: 
     )
     trainer = Trainer(
         max_epochs=40,
-        accelerator="cpu",
+        accelerator="auto",
         enable_checkpointing=True,
         callbacks=[callback],
         logger=False,
