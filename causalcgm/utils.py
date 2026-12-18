@@ -127,8 +127,8 @@ def compute_pns_matrix(x, model, dag):
     matrix_pns = np.zeros((model.n_symbols, model.n_symbols))
     matrix_pns[:] = np.nan
     matrix_pns = matrix_pns.tolist()
-    zero = torch.zeros((x.shape[0], model.n_symbols))
-    one = torch.ones((x.shape[0], model.n_symbols))
+    zero = torch.zeros((x.shape[0], model.n_symbols), device=x.device, dtype=x.dtype)
+    one = torch.ones((x.shape[0], model.n_symbols), device=x.device, dtype=x.dtype)
     for i in range(model.n_symbols):
         # get the prediction of the model with the intervention both to 0 and 1
         s_pred_c1 = (model.forward(x, c=one, intervention_idxs=[i]) > 0.5).float()

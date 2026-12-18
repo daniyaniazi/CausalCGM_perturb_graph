@@ -277,6 +277,10 @@ def fit_and_score(graph: np.ndarray, base_kind: str, family: str, variant_name: 
     trainer.fit(model, train_loader, val_loader)
     if callback.best_model_path:
         model.load_state_dict(torch.load(callback.best_model_path, map_location="cpu")["state_dict"])
+    # Scoring and intervention utilities below use CPU test tensors and NumPy
+    # metrics. Return the trained model to CPU before inference to keep those
+    # tensors and all model modules on one device.
+    model = model.to(device="cpu")
     model.eval()
 
     adjacency = torch.from_numpy(graph).float()

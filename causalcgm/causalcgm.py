@@ -173,6 +173,11 @@ class CausalConceptGraphLayer(torch.nn.Module):
         If train is False (inference), we predict the root of the DAG from x (as they would be c) and then we traverse the DAG to predict the rest
         of the concepts, as they would be c'.
         """
+        # Keep graph equations, generators, and predictors on the input device.
+        # In graph-sensitivity runs, components may otherwise be left on CPU
+        # while Lightning supplies CUDA embeddings.
+        if any(parameter.device != x.device for parameter in self.parameters()):
+            self.to(device=x.device)
         if train:
             # if self.eq_model.family_dict is not None:
             #     int_list = list(range(len(self.eq_model.family_dict.keys())))
@@ -193,7 +198,7 @@ class CausalConceptGraphLayer(torch.nn.Module):
             # else:
 
             # train forward pass, we want to intervene on all the concepts values to predict c' to reduce leakage
-            int_idx = torch.arange(self.n_concepts) # intervene on all the concepts values
+            int_idx = torch.arange(self.n_concepts, device=x.device) # intervene on all the concepts values
             s_preds_prior, s_preds_posterior, s_emb_prior, s_emb_posterior, context_posterior = self._train_forward(x, c=c)
 
             # To take into account the average treatment effect of interventions in the loss function, to make the model more responsive to interventions
@@ -205,7 +210,7 @@ class CausalConceptGraphLayer(torch.nn.Module):
             n = 1 
 
             # Selecting n random elements from the list
-            selected_elements = [torch.tensor(random.sample(int_list, n)) for i in range(x.shape[0])]
+            selected_elements = [torch.tensor(random.sample(int_list, n), device=c.device) for i in range(x.shape[0])]
 
             # intervene on the selected concepts values
             c0 = c.clone()# (torch.randn((1, self.n_symbols)) > 0.5).float().repeat(x.shape[0], 1)
@@ -356,7 +361,10 @@ class CausalConceptGraphLayer(torch.nn.Module):
             # build the concept embedding of the current node using its context and the concept value predicted by its context if a root node or by the concept embeddings of its parents if not a root node
             c_emb_true = self._build_concept_embedding(context, c_to_use)
             if c_emb_dict == []:
-                c_emb_dict = torch.zeros(c_emb_true.shape[0], self.n_symbols, c_emb_true.shape[1])
+                c_emb_dict = torch.zeros(
+                    c_emb_true.shape[0], self.n_symbols, c_emb_true.shape[1],
+                    device=c_emb_true.device, dtype=c_emb_true.dtype,
+                )
             c_emb_dict[:, current_node] = c_emb_true
         s_prior = torch.cat(s_pred_list, axis=1)
         s_preds = torch.cat(s_pred_list, axis=1)
