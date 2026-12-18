@@ -224,9 +224,16 @@ def fit_and_score(graph: np.ndarray, base_kind: str, family: str, variant_name: 
     s_test = torch.cat((c_test, y_test), dim=1)
     n_concepts, n_classes = c_train.shape[1], y_train.shape[1]
     model = CausalCGM(x_train.shape[1], 8, n_concepts, n_classes, 8, 1, 0, 0.0, probabilistic=False, no_out_task=False)
+    # Install the fixed graph on the same device as the model before Lightning
+    # starts its validation sanity check. Replacing fc1.weight with a CPU
+    # Parameter here can leave the graph equation on CPU while batches are on
+    # CUDA, producing a matmul device mismatch.
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = model.to(device)
     if graph.shape != (n_concepts + n_classes, n_concepts + n_classes):
         raise ValueError(f"Graph shape {graph.shape} does not match model symbols {n_concepts + n_classes}")
-    model.concept_embedder.eq_model.fc1.weight = torch.nn.Parameter(torch.from_numpy(graph).float(), requires_grad=False)
+    graph_tensor = torch.as_tensor(graph, dtype=torch.float32, device=device)
+    model.concept_embedder.eq_model.fc1.weight = torch.nn.Parameter(graph_tensor, requires_grad=False)
     model.concept_embedder.eq_model.edges_to_check = []
     freeze_encoder = freeze_mode != "resnet_only"
     freeze_generators = freeze_mode in {"resnet_encoder_generators", "resnet_encoder_generators_predictors"}
