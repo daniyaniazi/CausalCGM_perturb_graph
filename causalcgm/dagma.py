@@ -201,6 +201,11 @@ class CausalLayer(DagmaCE):
             Result of applying the structural equations to the input data.
             Shape :math:`(n,d)`.
         """
+        # Keep all graph-equation parameters and buffers colocated with the
+        # input. The supplied/perturbed fc1 graph can be installed after model
+        # construction, and Lightning may move batches to CUDA independently.
+        if self.fc1.weight.device != x.device:
+            self.to(device=x.device)
         fc1_weight = self.fc1_to_adj()
         x = torch.matmul(x, fc1_weight)
         x = x.permute(0, 2, 1)
