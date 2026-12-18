@@ -113,8 +113,10 @@ class CausalConceptGraphLayer(torch.nn.Module):
         Compute parent indices from the adjacency matrix. (self.parent_indices)
         And makes scm a DAG if it is not cutting off least important edges.
         """
-        self.scm = torch.FloatTensor(self.eq_model.fc1_to_adj()) 
-        scm = self.scm.detach().numpy()
+        # Build the NetworkX DAG on CPU. fc1_to_adj() may live on CUDA while
+        # training, and torch.FloatTensor(cuda_tensor) is not a valid copy.
+        self.scm = self.eq_model.fc1_to_adj().detach().to(device="cpu", dtype=torch.float32)
+        scm = self.scm.numpy()
         check = False
         while check == False:
             try:
