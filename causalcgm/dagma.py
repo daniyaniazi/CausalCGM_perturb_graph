@@ -32,13 +32,18 @@ class DagmaCE(nn.Module):
         self.n_classes = n_classes
         self.n_symbols = n_concepts + n_classes
         self.dims = dims
-        self.I = torch.eye(self.n_symbols)
-        self.mask = torch.ones(self.n_symbols, self.n_symbols)
-        # remove self loop 
-        self.mask = self.mask - self.I
+        identity = torch.eye(self.n_symbols)
+        mask = torch.ones(self.n_symbols, self.n_symbols)
+        # These tensors are used with model parameters during graph inference
+        # and training. Register them as non-persistent buffers so Lightning
+        # moves them to CUDA with the module without changing old checkpoints.
+        self.register_buffer("I", identity, persistent=False)
+        # remove self loop
+        mask = mask - identity
         # remove edges from classes to concepts
         if no_out_task:
-            self.mask[n_concepts:] = torch.zeros(n_classes, self.n_symbols)
+            mask[n_concepts:] = torch.zeros(n_classes, self.n_symbols)
+        self.register_buffer("mask", mask, persistent=False)
 
         self.edges_to_check = []
         self.edge_matrix = torch.nn.Parameter(torch.zeros(self.n_symbols, self.n_symbols))
@@ -47,7 +52,7 @@ class DagmaCE(nn.Module):
         self.family_of_concepts = None
 
         # threshold for the adjacency matrix as hyperparameter
-        self.th = torch.tensor([0.02])
+        self.register_buffer("th", torch.tensor([0.02]), persistent=False)
         self.gamma = gamma
         self.fc1 = nn.Linear(self.n_symbols, self.n_symbols, bias=bias)
         layers = []
