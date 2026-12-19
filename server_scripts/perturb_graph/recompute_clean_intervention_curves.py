@@ -209,11 +209,27 @@ def run_main_baselines(result_root: Path, x_test: torch.Tensor,
         truth_np = truth.numpy()
         pred_np = (prediction.numpy() > 0.5).astype(np.int64)
         task_index = truth.shape[1] - 1
+        task_curve = sorted(
+            (row for row in curve_rows if row["curve"] == "task"),
+            key=lambda row: row["intervened_nodes"],
+        )
+        task_curve_x = np.asarray([row["intervened_nodes"] for row in task_curve], dtype=float)
+        task_curve_y = np.asarray([row["absolute_accuracy"] for row in task_curve], dtype=float)
+        intervention_auc = (
+            float(np.trapz(task_curve_y, task_curve_x) /
+                  (task_curve_x[-1] - task_curve_x[0]) * 100)
+            if len(task_curve_x) >= 2 and task_curve_x[-1] > task_curve_x[0]
+            else float("nan")
+        )
         baseline_metric_rows.append({
             "model": model_name, "seed": seed,
             "task_accuracy_pct": float(accuracy_score(truth_np[:, task_index], pred_np[:, task_index]) * 100),
             "overall_concept_accuracy_pct": float(accuracy_score(
                 truth_np[:, :task_index].reshape(-1), pred_np[:, :task_index].reshape(-1)) * 100),
+            "clean_task_intervention_auc_pct": intervention_auc,
+            "final_clean_task_intervention_accuracy_pct": (
+                float(task_curve_y[-1] * 100) if len(task_curve_y) else float("nan")
+            ),
             **{f"concept_{i:02d}_accuracy_pct": float(accuracy_score(
                 truth_np[:, i], pred_np[:, i]) * 100) for i in range(task_index)},
         })

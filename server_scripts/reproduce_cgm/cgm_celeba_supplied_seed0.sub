@@ -1,0 +1,16 @@
+universe                = docker
+docker_image            = pytorch/pytorch:2.4.0-cuda12.1-cudnn9-runtime
+initialdir              = /home/dani00003/CausalCGM_perturb_graph
+executable              = /home/dani00003/miniconda3/envs/cgm/bin/python
+arguments               = /home/dani00003/CausalCGM_perturb_graph/server_scripts/reproduce_cgm/train_supplied_celeba_seed0.py
+
+output                  = /home/dani00003/CausalCGM_perturb_graph/logs/reproduce_cgm/supplied_seed0.$(ClusterId).$(ProcId).out
+error                   = /home/dani00003/CausalCGM_perturb_graph/logs/reproduce_cgm/supplied_seed0.$(ClusterId).$(ProcId).err
+log                     = /home/dani00003/CausalCGM_perturb_graph/logs/reproduce_cgm/supplied_seed0.$(ClusterId).log
+
+request_CPUs            = 8
+request_memory          = 32G
+requirements             = UidDomain == "cs.uni-saarland.de"
++WantGPUHomeMounted      = true
+
+queue 1
