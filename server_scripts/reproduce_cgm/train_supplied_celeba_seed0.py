@@ -54,10 +54,12 @@ x_train, c_train, y_train = x_train[idx], c_train[idx], y_train[idx]
 split = int(x_train.shape[0] * 0.8)
 x_val, c_val, y_val = x_train[split:], c_train[split:], y_train[split:]
 x_train, c_train, y_train = x_train[:split], c_train[:split], y_train[:split]
-s_train = torch.cat((c_train, y_train), dim=1)
-s_val = torch.cat((c_val, y_val), dim=1)
-train_loader = DataLoader(TensorDataset(x_train, s_train), batch_size=batch_size, shuffle=True)
-val_loader = DataLoader(TensorDataset(x_val, s_val), batch_size=batch_size, shuffle=False)
+train_loader = DataLoader(
+    TensorDataset(x_train, c_train, y_train), batch_size=batch_size, shuffle=True
+)
+val_loader = DataLoader(
+    TensorDataset(x_val, c_val, y_val), batch_size=batch_size, shuffle=False
+)
 
 n_concepts = c_train.shape[1]
 n_classes = y_train.shape[1]
