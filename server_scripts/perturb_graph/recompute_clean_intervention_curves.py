@@ -416,7 +416,7 @@ def run_component_freezing(result_root: Path, seed: int,
         for metric in base_metrics:
             variant_fields.extend([metric, f"delta_{metric.removesuffix('_pct')}_pp"])
         for column in concept_columns:
-            variant_fields.extend([column, f"delta_{column.removesuffix('_accuracy_pct')}_pp"])
+            variant_fields.extend([column, f"delta_{column.removesuffix('_pct')}_pp"])
         variant_path = metric_output / f"variant_metrics_seed_{seed}.csv"
         with variant_path.open("w", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=variant_fields)
@@ -439,11 +439,11 @@ def run_component_freezing(result_root: Path, seed: int,
                         "concept_index": i,
                         "concept_name": concept_names[i] if i < len(concept_names) else column,
                         "accuracy_pct": row[column],
-                        "delta_accuracy_pp": row[f"delta_{column.removesuffix('_accuracy_pct')}_pp"],
+                        "delta_accuracy_pp": row[f"delta_{column.removesuffix('_pct')}_pp"],
                     })
 
         delta_columns = [f"delta_{column.removesuffix('_pct')}_pp" for column in base_metrics]
-        concept_delta_columns = [f"delta_{column.removesuffix('_accuracy_pct')}_pp"
+        concept_delta_columns = [f"delta_{column.removesuffix('_pct')}_pp"
                                  for column in concept_columns]
         summary_metrics = (["graph_edges", "adjacency_hamming_distance_cells"] + base_metrics
                            + delta_columns + concept_columns + concept_delta_columns)
