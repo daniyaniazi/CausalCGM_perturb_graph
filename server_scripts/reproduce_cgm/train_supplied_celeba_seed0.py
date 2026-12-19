@@ -8,6 +8,7 @@ without rerunning the other main models/seeds or rewriting their metric CSVs.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import torch
@@ -15,12 +16,12 @@ from pytorch_lightning import Trainer, seed_everything
 from pytorch_lightning.callbacks import ModelCheckpoint
 from torch.utils.data import DataLoader, TensorDataset
 
-from causalcgm.causalcgm import CausalCGM
-from causalcgm.dataloader import load_preprocessed_data
-
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 os.chdir(PROJECT_ROOT)
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from causalcgm.causalcgm import CausalCGM
+from causalcgm.dataloader import load_preprocessed_data
 
 seed = 0
 seed_everything(seed)
