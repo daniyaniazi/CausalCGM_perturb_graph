@@ -185,6 +185,7 @@ def run_main_baselines(result_root: Path, x_test: torch.Tensor,
     }
     rows_by_model: dict[str, dict[str, list[float]]] = {}
     csv_rows: list[dict] = []
+    baseline_metric_rows: list[dict] = []
     for model_name, (model_checkpoint_dir, graph_source, install_graph) in model_specs.items():
         checkpoints = list(model_checkpoint_dir.glob("*.ckpt")) if model_checkpoint_dir.exists() else []
         if not checkpoints:
@@ -203,6 +204,19 @@ def run_main_baselines(result_root: Path, x_test: torch.Tensor,
         state = torch.load(checkpoint, map_location="cpu")
         model.load_state_dict(state.get("state_dict", state))
         curve_rows = clean_curves(model, graph, x_test, truth, install_graph=install_graph)
+        with torch.no_grad():
+            prediction = model(x_test)
+        truth_np = truth.numpy()
+        pred_np = (prediction.numpy() > 0.5).astype(np.int64)
+        task_index = truth.shape[1] - 1
+        baseline_metric_rows.append({
+            "model": model_name, "seed": seed,
+            "task_accuracy_pct": float(accuracy_score(truth_np[:, task_index], pred_np[:, task_index]) * 100),
+            "overall_concept_accuracy_pct": float(accuracy_score(
+                truth_np[:, :task_index].reshape(-1), pred_np[:, :task_index].reshape(-1)) * 100),
+            **{f"concept_{i:02d}_accuracy_pct": float(accuracy_score(
+                truth_np[:, i], pred_np[:, i]) * 100) for i in range(task_index)},
+        })
         rows_by_model[model_name] = {curve: [] for curve in CURVES}
         for row in curve_rows:
             row.update({"base_kind": "main_baseline", "variant": model_name,
@@ -219,6 +233,13 @@ def run_main_baselines(result_root: Path, x_test: torch.Tensor,
             "feature_input", "curve", "intervened_nodes", "absolute_accuracy"])
         writer.writeheader()
         writer.writerows(csv_rows)
+    metric_path = output_root / "baseline_metrics.csv"
+    if baseline_metric_rows:
+        with metric_path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(baseline_metric_rows[0]))
+            writer.writeheader()
+            writer.writerows(baseline_metric_rows)
+        print(f"Saved {metric_path}")
     fig, axes = plt.subplots(1, 3, figsize=(14, 4.5), sharey=True)
     for axis, curve in zip(axes, CURVES):
         for model_name, values_by_curve in rows_by_model.items():
@@ -250,6 +271,22 @@ def run_component_freezing(result_root: Path, seed: int,
     n_concepts, n_classes = truth.shape[1] - 1, 1
     output_root = result_root / "intervention_curves_clean"
     output_root.mkdir(parents=True, exist_ok=True)
+    baseline_curves_path = (PROJECT_ROOT / "results" / "celeba" /
+                            "intervention_curves_clean" / f"seed_{seed}" / "curves.csv")
+    if not baseline_curves_path.exists():
+        raise RuntimeError(
+            f"Missing clean supplied baseline curves at {baseline_curves_path}. "
+            "Run recompute_clean_intervention_curves.py --result-root results/celeba --main-baselines first."
+        )
+    import pandas as pd
+    baseline_curves = pd.read_csv(baseline_curves_path)
+    baseline_variant_column = "variant" if "variant" in baseline_curves else "model"
+    baseline_curves = baseline_curves[
+        (baseline_curves[baseline_variant_column] == "CausalCGM_given") &
+        (baseline_curves["seed"] == seed)
+    ]
+    if baseline_curves.empty:
+        raise RuntimeError(f"No CausalCGM_given seed {seed} curve in {baseline_curves_path}")
     all_family_rows: list[dict] = []
     variant_metric_rows: list[dict] = []
     total_variants = 0
@@ -353,6 +390,26 @@ def run_component_freezing(result_root: Path, seed: int,
 
         if not family_rows:
             continue
+        # Include the one original supplied-graph model as a visible reference
+        # in every freeze-mode figure and family-wise curve CSV.
+        for _, baseline_row in baseline_curves.iterrows():
+            curve_name = baseline_row["curve"]
+            row = {
+                "base_kind": "main_baseline",
+                "freeze_mode": freeze_mode,
+                "graph_variant": "original_supplied_baseline",
+                "model_graph": "CausalCGM_given",
+                "seed": seed,
+                "feature_input": "clean_test_features",
+                "curve": curve_name,
+                "intervened_nodes": int(baseline_row["intervened_nodes"]),
+                "absolute_accuracy": float(baseline_row["absolute_accuracy"]),
+            }
+            family_rows.append(row)
+            all_family_rows.append(row.copy())
+            plotted[curve_name].setdefault("original_supplied_baseline", []).append(
+                float(baseline_row["absolute_accuracy"])
+            )
         mode_output = output_root / freeze_mode
         mode_output.mkdir(parents=True, exist_ok=True)
         fields = ["base_kind", "freeze_mode", "graph_variant", "model_graph", "seed",
@@ -366,7 +423,11 @@ def run_component_freezing(result_root: Path, seed: int,
         fig, axes = plt.subplots(1, 3, figsize=(17, 4.8), sharey=True)
         for axis, curve in zip(axes, CURVES):
             for graph_variant, values in plotted[curve].items():
-                axis.plot(range(len(values)), values, marker="o", label=graph_variant)
+                if graph_variant == "original_supplied_baseline":
+                    axis.plot(range(len(values)), values, marker="o", linestyle="--",
+                              color="black", linewidth=2.2, label="Original supplied CGM (seed 0)")
+                else:
+                    axis.plot(range(len(values)), values, marker="o", label=graph_variant)
             axis.set_title(curve.replace("_", " ").title())
             axis.set_xlabel("Cumulatively intervened concepts")
             axis.grid(True, alpha=0.3)
@@ -400,18 +461,49 @@ def run_component_freezing(result_root: Path, seed: int,
         metrics_by_mode: dict[str, list[dict]] = {}
         for row in variant_metric_rows:
             metrics_by_mode.setdefault(row["freeze_mode"], []).append(row)
+        baseline_path = (PROJECT_ROOT / "results" / "celeba" /
+                         "intervention_curves_clean" / f"seed_{seed}" / "baseline_metrics.csv")
+        baseline_row = None
+        if baseline_path.exists():
+            baseline_df = __import__("pandas").read_csv(baseline_path)
+            matched = baseline_df[(baseline_df["model"] == "CausalCGM_given") &
+                                  (baseline_df["seed"] == seed)]
+            if not matched.empty:
+                baseline_row = matched.iloc[0].to_dict()
+        if baseline_row is None:
+            raise RuntimeError(
+                f"Missing supplied seed-{seed} baseline metrics at {baseline_path}. "
+                "Run recompute_clean_intervention_curves.py --result-root results/celeba --main-baselines first."
+            )
+        baseline_values = {
+            "task_accuracy_pct": baseline_row["task_accuracy_pct"],
+            "overall_concept_accuracy_pct": baseline_row["overall_concept_accuracy_pct"],
+            "clean_task_intervention_auc_pct": np.nan,
+            "final_clean_task_intervention_accuracy_pct": np.nan,
+        }
+        baseline_curve_path = baseline_path.parent / "curves.csv"
+        baseline_curve = __import__("pandas").read_csv(baseline_curve_path)
+        baseline_curve = baseline_curve[(baseline_curve["model" if "model" in baseline_curve else "variant"] == "CausalCGM_given") &
+                                        (baseline_curve["curve"] == "task")]
+        baseline_curve = baseline_curve.sort_values("intervened_nodes")
+        if not baseline_curve.empty:
+            bx = baseline_curve["intervened_nodes"].to_numpy(dtype=float)
+            by = baseline_curve["absolute_accuracy"].to_numpy(dtype=float)
+            baseline_values["clean_task_intervention_auc_pct"] = float(
+                np.trapz(by, bx) / (bx[-1] - bx[0]) * 100) if len(bx) > 1 and bx[-1] > bx[0] else np.nan
+            baseline_values["final_clean_task_intervention_accuracy_pct"] = float(by[-1] * 100)
+        for i in range(len(concept_columns)):
+            baseline_values[concept_columns[i]] = baseline_row.get(f"concept_{i:02d}_accuracy_pct", np.nan)
         for mode, rows in metrics_by_mode.items():
-            reference = next((row for row in rows if row["graph_variant"] == "graph_00"), None)
             for row in rows:
                 for column in delta_metrics:
                     delta_column = f"delta_{column.removesuffix('_pct')}_pp"
-                    row[delta_column] = (row[column] - reference[column]
-                                         if reference is not None and np.isfinite(row[column])
-                                         and np.isfinite(reference[column]) else np.nan)
-            if reference is None:
-                print(f"WARNING: {mode} has no graph_00 reference; delta columns are NaN")
+                    reference_value = baseline_values.get(column, np.nan)
+                    row[delta_column] = (row[column] - reference_value
+                                         if np.isfinite(row[column]) and np.isfinite(reference_value) else np.nan)
+                row["delta_reference"] = "main_CausalCGM_given_seed_0"
 
-        variant_fields = ["freeze_mode", "graph_variant", "model_graph", "seed", "graph_edges",
+        variant_fields = ["freeze_mode", "graph_variant", "model_graph", "seed", "delta_reference", "graph_edges",
                           "adjacency_hamming_distance_cells"]
         for metric in base_metrics:
             variant_fields.extend([metric, f"delta_{metric.removesuffix('_pct')}_pp"])
