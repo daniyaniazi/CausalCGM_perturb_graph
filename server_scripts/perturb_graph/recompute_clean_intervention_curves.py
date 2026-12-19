@@ -515,7 +515,7 @@ def run_component_freezing(result_root: Path, seed: int,
                 for column in delta_metrics:
                     delta_column = f"delta_{column.removesuffix('_pct')}_pp"
                     reference_value = baseline_values.get(column, np.nan)
-                    row[delta_column] = (row[column] - reference_value
+                    row[delta_column] = (abs(row[column] - reference_value)
                                          if np.isfinite(row[column]) and np.isfinite(reference_value) else np.nan)
                 row["delta_reference"] = "main_CausalCGM_given_seed_0"
 
