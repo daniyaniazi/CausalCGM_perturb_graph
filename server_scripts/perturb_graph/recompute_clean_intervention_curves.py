@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import re
 import sys
 from pathlib import Path
 
@@ -238,6 +239,237 @@ def run_main_baselines(result_root: Path, x_test: torch.Tensor,
     return len(rows_by_model)
 
 
+def run_component_freezing(result_root: Path, seed: int,
+                           x_test: torch.Tensor, truth: torch.Tensor,
+                           concept_names: list[str] | None = None) -> int:
+    """Write clean curves grouped by freeze mode, with graph variants overlaid."""
+    freeze_modes = (
+        "resnet_only", "resnet_encoder", "resnet_encoder_generators",
+        "resnet_encoder_predictors", "resnet_encoder_generators_predictors",
+    )
+    n_concepts, n_classes = truth.shape[1] - 1, 1
+    output_root = result_root / "intervention_curves_clean"
+    output_root.mkdir(parents=True, exist_ok=True)
+    all_family_rows: list[dict] = []
+    variant_metric_rows: list[dict] = []
+    total_variants = 0
+    task_index = truth.shape[1] - 1
+    n_concepts = task_index
+    if concept_names is None:
+        concept_names = [f"concept_{i:02d}" for i in range(n_concepts)]
+    concept_columns = []
+    for i in range(n_concepts):
+        name = concept_names[i] if i < len(concept_names) else f"concept_{i:02d}"
+        safe_name = re.sub(r"[^A-Za-z0-9]+", "_", str(name)).strip("_").lower()
+        concept_columns.append(f"concept_{i:02d}_{safe_name}_accuracy_pct")
+
+    for freeze_mode in freeze_modes:
+        mode_root = result_root / freeze_mode
+        if not mode_root.is_dir():
+            continue
+        family_rows: list[dict] = []
+        plotted: dict[str, dict[str, list[float]]] = {name: {} for name in CURVES}
+
+        for graph_folder in sorted(mode_root.glob("graph_*")):
+            graph_dir = graph_folder / "graphs"
+            for graph_path in sorted(graph_dir.glob("*.npy")) if graph_dir.is_dir() else []:
+                graph_name = graph_path.stem
+                if graph_name == "base":
+                    continue
+                family = get_variant_family(graph_name)
+                checkpoint_dir = (graph_folder / "checkpoints" / family / graph_name
+                                  / f"seed_{seed}")
+                checkpoints = list(checkpoint_dir.glob("*.ckpt")) if checkpoint_dir.exists() else []
+                if not checkpoints:
+                    print(f"SKIP {freeze_mode}/{graph_folder.name}: no checkpoint in {checkpoint_dir}")
+                    continue
+                checkpoint = max(checkpoints, key=lambda path: path.stat().st_mtime)
+                graph = (np.load(graph_path) > 0).astype(np.int64)
+                model = CausalCGM(x_test.shape[1], 8, n_concepts, n_classes, 8, 1, 0,
+                                  0.0, probabilistic=False, no_out_task=False)
+                state = torch.load(checkpoint, map_location="cpu")
+                model.load_state_dict(state.get("state_dict", state))
+                curve_rows = clean_curves(model, graph, x_test, truth)
+                with torch.no_grad():
+                    prediction = model(x_test)
+                truth_np = truth.numpy()
+                pred_np = (prediction.numpy() > 0.5).astype(np.int64)
+                concept_accuracy = accuracy_score(
+                    truth_np[:, :n_concepts].reshape(-1), pred_np[:, :n_concepts].reshape(-1)
+                ) * 100
+                task_accuracy = accuracy_score(truth_np[:, task_index], pred_np[:, task_index]) * 100
+                task_curve = sorted(
+                    (row for row in curve_rows if row["curve"] == "task"),
+                    key=lambda row: row["intervened_nodes"],
+                )
+                task_curve_x = np.asarray([row["intervened_nodes"] for row in task_curve], dtype=float)
+                task_curve_y = np.asarray([row["absolute_accuracy"] for row in task_curve], dtype=float)
+                intervention_auc = (
+                    float(np.trapz(task_curve_y, task_curve_x) /
+                          (task_curve_x[-1] - task_curve_x[0]) * 100)
+                    if len(task_curve_x) >= 2 and task_curve_x[-1] > task_curve_x[0]
+                    else float("nan")
+                )
+                graph_base_path = graph_dir / "graphs" / "base.npy"
+                graph_base = np.load(graph_base_path) if graph_base_path.exists() else None
+                metric_row = {
+                    "freeze_mode": freeze_mode,
+                    "graph_variant": graph_folder.name,
+                    "model_graph": graph_name,
+                    "seed": seed,
+                    "graph_edges": int(graph.sum()),
+                    "adjacency_hamming_distance_cells": (
+                        int(np.count_nonzero(graph != graph_base)) if graph_base is not None else np.nan
+                    ),
+                    "task_accuracy_pct": float(task_accuracy),
+                    "overall_concept_accuracy_pct": float(concept_accuracy),
+                    "clean_task_intervention_auc_pct": intervention_auc,
+                    "final_clean_task_intervention_accuracy_pct": (
+                        float(task_curve_y[-1] * 100) if len(task_curve_y) else float("nan")
+                    ),
+                }
+                for i, column in enumerate(concept_columns):
+                    metric_row[column] = float(
+                        accuracy_score(truth_np[:, i], pred_np[:, i]) * 100
+                    )
+                variant_metric_rows.append(metric_row)
+                values = {curve: [] for curve in CURVES}
+                for row in curve_rows:
+                    row.update({
+                        "base_kind": "component_freezing",
+                        "freeze_mode": freeze_mode,
+                        "graph_variant": graph_folder.name,
+                        "model_graph": graph_name,
+                        "seed": seed,
+                        "feature_input": "clean_test_features",
+                    })
+                    family_rows.append(row)
+                    all_family_rows.append(row.copy())
+                    values[row["curve"]].append(row["absolute_accuracy"])
+                for curve in CURVES:
+                    plotted[curve][graph_folder.name] = values[curve]
+                total_variants += 1
+                print(f"Computed clean-feature curves for {freeze_mode}/{graph_folder.name}")
+
+        if not family_rows:
+            continue
+        mode_output = output_root / freeze_mode
+        mode_output.mkdir(parents=True, exist_ok=True)
+        fields = ["base_kind", "freeze_mode", "graph_variant", "model_graph", "seed",
+                  "feature_input", "curve", "intervened_nodes", "absolute_accuracy"]
+        csv_path = mode_output / f"seed_{seed}.csv"
+        with csv_path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(family_rows)
+
+        fig, axes = plt.subplots(1, 3, figsize=(17, 4.8), sharey=True)
+        for axis, curve in zip(axes, CURVES):
+            for graph_variant, values in plotted[curve].items():
+                axis.plot(range(len(values)), values, marker="o", label=graph_variant)
+            axis.set_title(curve.replace("_", " ").title())
+            axis.set_xlabel("Cumulatively intervened concepts")
+            axis.grid(True, alpha=0.3)
+        axes[0].set_ylabel("Accuracy on clean test features")
+        axes[-1].legend(fontsize="small", loc="best", title="Graph variant")
+        fig.suptitle(f"{freeze_mode}: clean-feature interventions across graph variants, seed {seed}")
+        fig.tight_layout()
+        pdf_path = mode_output / f"seed_{seed}.pdf"
+        fig.savefig(pdf_path)
+        plt.close(fig)
+        print(f"Saved {csv_path}")
+        print(f"Saved {pdf_path}")
+
+    if all_family_rows:
+        combined_path = output_root / f"all_freeze_modes_seed_{seed}.csv"
+        fields = ["base_kind", "freeze_mode", "graph_variant", "model_graph", "seed",
+                  "feature_input", "curve", "intervened_nodes", "absolute_accuracy"]
+        with combined_path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(all_family_rows)
+        print(f"Saved combined family-wise curves {combined_path}")
+
+    if variant_metric_rows:
+        metric_output = result_root / "clean_metrics"
+        metric_output.mkdir(parents=True, exist_ok=True)
+        base_metrics = ["task_accuracy_pct", "overall_concept_accuracy_pct",
+                        "clean_task_intervention_auc_pct",
+                        "final_clean_task_intervention_accuracy_pct"]
+        delta_metrics = base_metrics + concept_columns
+        metrics_by_mode: dict[str, list[dict]] = {}
+        for row in variant_metric_rows:
+            metrics_by_mode.setdefault(row["freeze_mode"], []).append(row)
+        for mode, rows in metrics_by_mode.items():
+            reference = next((row for row in rows if row["graph_variant"] == "graph_00"), None)
+            for row in rows:
+                for column in delta_metrics:
+                    delta_column = f"delta_{column.removesuffix('_pct')}_pp"
+                    row[delta_column] = (row[column] - reference[column]
+                                         if reference is not None and np.isfinite(row[column])
+                                         and np.isfinite(reference[column]) else np.nan)
+            if reference is None:
+                print(f"WARNING: {mode} has no graph_00 reference; delta columns are NaN")
+
+        variant_fields = ["freeze_mode", "graph_variant", "model_graph", "seed", "graph_edges",
+                          "adjacency_hamming_distance_cells"]
+        for metric in base_metrics:
+            variant_fields.extend([metric, f"delta_{metric.removesuffix('_pct')}_pp"])
+        for column in concept_columns:
+            variant_fields.extend([column, f"delta_{column.removesuffix('_accuracy_pct')}_pp"])
+        variant_path = metric_output / f"variant_metrics_seed_{seed}.csv"
+        with variant_path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=variant_fields)
+            writer.writeheader()
+            writer.writerows(variant_metric_rows)
+
+        individual_path = metric_output / f"individual_concept_metrics_seed_{seed}.csv"
+        individual_fields = ["freeze_mode", "graph_variant", "model_graph", "seed",
+                             "concept_index", "concept_name", "accuracy_pct", "delta_accuracy_pp"]
+        with individual_path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=individual_fields)
+            writer.writeheader()
+            for row in variant_metric_rows:
+                for i, column in enumerate(concept_columns):
+                    writer.writerow({
+                        "freeze_mode": row["freeze_mode"],
+                        "graph_variant": row["graph_variant"],
+                        "model_graph": row["model_graph"],
+                        "seed": seed,
+                        "concept_index": i,
+                        "concept_name": concept_names[i] if i < len(concept_names) else column,
+                        "accuracy_pct": row[column],
+                        "delta_accuracy_pp": row[f"delta_{column.removesuffix('_accuracy_pct')}_pp"],
+                    })
+
+        delta_columns = [f"delta_{column.removesuffix('_pct')}_pp" for column in base_metrics]
+        concept_delta_columns = [f"delta_{column.removesuffix('_accuracy_pct')}_pp"
+                                 for column in concept_columns]
+        summary_metrics = (["graph_edges", "adjacency_hamming_distance_cells"] + base_metrics
+                           + delta_columns + concept_columns + concept_delta_columns)
+        summary_fields = ["freeze_mode", "graph_variant_count"]
+        for column in summary_metrics:
+            summary_fields.extend([f"{column}_mean", f"{column}_std"])
+        summary_rows = []
+        for mode, rows in metrics_by_mode.items():
+            summary = {"freeze_mode": mode, "graph_variant_count": len(rows)}
+            for column in summary_metrics:
+                vals = np.asarray([row[column] for row in rows], dtype=float)
+                vals = vals[np.isfinite(vals)]
+                summary[f"{column}_mean"] = float(vals.mean()) if len(vals) else np.nan
+                summary[f"{column}_std"] = float(vals.std(ddof=1)) if len(vals) > 1 else (0.0 if len(vals) == 1 else np.nan)
+            summary_rows.append(summary)
+        summary_path = metric_output / f"family_mean_std_seed_{seed}.csv"
+        with summary_path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=summary_fields)
+            writer.writeheader()
+            writer.writerows(summary_rows)
+        print(f"Saved per-variant metrics {variant_path}")
+        print(f"Saved per-concept metrics {individual_path}")
+        print(f"Saved family mean/std summary {summary_path}")
+    return total_variants
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--result-root", type=Path, required=True,
@@ -248,13 +480,17 @@ def main() -> None:
                         help="Process explicit results/celeba/checkpoints saved by run.py")
     args = parser.parse_args()
     result_root = args.result_root.resolve()
-    (*_, x_test, c_test, y_test, _, _, _) = load_preprocessed_data(str(args.data_root))
+    (*_, x_test, c_test, y_test, _, _, concept_names) = load_preprocessed_data(str(args.data_root))
     x_test = x_test.float()
     truth = torch.cat((c_test.float(), y_test.float()), dim=1)
     if args.main_baselines:
         count = run_main_baselines(result_root, x_test, truth, args.seed)
         if not count:
             raise RuntimeError("No explicit baseline checkpoints found. Rerun the main experiment with the updated run.py first.")
+    elif (result_root / "resnet_only").is_dir() or (result_root / "resnet_encoder").is_dir():
+        count = run_component_freezing(result_root, args.seed, x_test, truth, concept_names)
+        if not count:
+            raise RuntimeError("No component-freezing checkpoints found; wait for runs to finish or check their checkpoint folders.")
     else:
         graph_dirs = sorted({path.parent.parent for path in result_root.rglob("graphs/*.npy")})
         if not graph_dirs:
