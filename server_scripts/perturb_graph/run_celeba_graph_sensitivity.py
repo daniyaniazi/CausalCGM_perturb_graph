@@ -18,6 +18,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import networkx as nx
 import numpy as np
 import seaborn as sns
 import torch
@@ -59,6 +60,19 @@ def is_dag(adjacency: np.ndarray) -> bool:
             if indegree[child] == 0:
                 queue.append(int(child))
     return visited == n
+
+
+def reference_intervention_order(graph: np.ndarray, task_index: int) -> list[int]:
+    """Use the supplied graph's descendant-count ordering for all variants."""
+    binary = (graph > 0.1).astype(np.int64)
+    graph_nx = nx.from_numpy_array(binary, create_using=nx.DiGraph)
+    reachability = binary.copy()
+    for source in range(binary.shape[0]):
+        for target in range(binary.shape[1]):
+            if source != target and nx.has_path(graph_nx, source, target):
+                reachability[source, target] = 1
+    order = np.flip(np.argsort(reachability.sum(axis=1))).tolist()
+    return [int(node) for node in order if int(node) != task_index]
 
 
 def make_topology_variant(base: np.ndarray, seed: int) -> np.ndarray:
@@ -207,7 +221,7 @@ def load_graph(family: str, variant: int, output_root: Path, base_graph: np.ndar
     return graph, name, replacements
 
 
-def fit_and_score(graph: np.ndarray, base_kind: str, family: str, variant_name: str, seed: int, data_root: Path, output_root: Path, freeze_mode: str = "resnet_only", graph_edge_replacements: int = 0, graph_hamming_pct: float = 0.0) -> dict:
+def fit_and_score(graph: np.ndarray, base_kind: str, family: str, variant_name: str, seed: int, data_root: Path, output_root: Path, freeze_mode: str = "resnet_only", graph_edge_replacements: int = 0, graph_hamming_pct: float = 0.0, intervention_order: list[int] | None = None) -> dict:
     seed_everything(seed, workers=True)
     (x_train, c_train, y_train, x_test, c_test, y_test, _, _, label_names) = load_preprocessed_data(str(data_root))
     n = x_train.shape[0]
@@ -303,13 +317,13 @@ def fit_and_score(graph: np.ndarray, base_kind: str, family: str, variant_name: 
 
     # Fix the random noise used inside interventions_from_root for comparable metrics.
     torch.manual_seed(seed + 81000)
-    acc_int = interventions_from_root(adjacency.clone(), model, x_test, s_test, exclude=[], exclude_labels=[s_test.shape[1] - 1])
+    acc_int = interventions_from_root(adjacency.clone(), model, x_test, s_test, order=intervention_order, exclude=[], exclude_labels=[s_test.shape[1] - 1])
     torch.manual_seed(seed + 81000)
-    acc_int_concept = interventions_from_root(adjacency.clone(), model, x_test, s_test, exclude=[s_test.shape[1] - 1], exclude_labels=[s_test.shape[1] - 1])
+    acc_int_concept = interventions_from_root(adjacency.clone(), model, x_test, s_test, order=intervention_order, exclude=[s_test.shape[1] - 1], exclude_labels=[s_test.shape[1] - 1])
     torch.manual_seed(seed + 81000)
-    acc_int_label = interventions_from_root(adjacency.clone(), model, x_test, s_test, exclude=[], exclude_labels=[s_test.shape[1] - 1], compute_label=True)
+    acc_int_label = interventions_from_root(adjacency.clone(), model, x_test, s_test, order=intervention_order, exclude=[], exclude_labels=[s_test.shape[1] - 1], compute_label=True)
     torch.manual_seed(seed + 81000)
-    acc_int_abs = interventions_from_root(adjacency.clone(), model, x_test, s_test, exclude=[], exclude_labels=[s_test.shape[1] - 1], absolute=True)
+    acc_int_abs = interventions_from_root(adjacency.clone(), model, x_test, s_test, order=intervention_order, exclude=[], exclude_labels=[s_test.shape[1] - 1], absolute=True)
     torch.manual_seed(seed + 81000)
     pns = compute_pns_matrix(x_test, model, graph.copy())
     pns_values = [value[0] for row in pns for value in row if isinstance(value, tuple)]
@@ -434,9 +448,12 @@ def main() -> None:
         variant_name = f"topology_{args.variant}"
     else:
         variant_name = f"density_{args.variant}_{str(DENSITY_MULTIPLIERS[args.variant - 1]).replace('.', 'p')}x"
+    supplied_tensor, _, _ = load_dag("celeba")
+    supplied_graph = supplied_tensor.numpy().astype(np.int64)
+    task_index = supplied_graph.shape[0] - 1
+    shared_intervention_order = reference_intervention_order(supplied_graph, task_index)
     if args.base_kind == "supplied":
-        base_tensor, _, _ = load_dag("celeba")
-        base_graph = base_tensor.numpy().astype(np.int64)
+        base_graph = supplied_graph
     else:
         if args.base_graph is None:
             parser.error("--base-graph is required when --base-kind=learned")
@@ -462,7 +479,8 @@ def main() -> None:
     freeze_mode = args.freeze_mode or ("resnet_encoder" if args.freeze_feature_encoder else "resnet_only")
     rows = [fit_and_score(graph, args.base_kind, args.family, variant_name, seed, args.data_root, args.output_root,
                           freeze_mode=freeze_mode,
-                          graph_edge_replacements=replacements, graph_hamming_pct=hamming_pct)
+                          graph_edge_replacements=replacements, graph_hamming_pct=hamming_pct,
+                          intervention_order=shared_intervention_order)
             for seed in MODEL_SEEDS]
     with output_csv.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=METRIC_FIELDS)

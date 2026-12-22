@@ -27,7 +27,7 @@ import torch
 from sklearn.metrics import accuracy_score
 
 from causalcgm.causalcgm import CausalCGM
-from causalcgm.dataloader import load_preprocessed_data
+from causalcgm.dataloader import load_dag, load_preprocessed_data
 
 
 CURVES = ("concepts", "task", "all_symbols")
@@ -48,22 +48,28 @@ def accuracy_for(prediction: torch.Tensor, truth: torch.Tensor, indices: list[in
                                 (prediction[:, indices].reshape(-1) > 0.5).cpu().numpy()))
 
 
-def clean_curves(model: CausalCGM, graph: np.ndarray, x: torch.Tensor,
-                 truth: torch.Tensor, *, install_graph: bool = True) -> list[dict]:
-    """Mirror interventions_from_root's three scores, without perturbing x."""
-    graph_tensor = torch.as_tensor(graph)
+def intervention_order_from_graph(graph: np.ndarray, task_index: int) -> list[int]:
+    """Use the project's descendant-count ordering for a reference graph."""
     nx_graph = nx.from_numpy_array((graph > 0.1).astype(np.int64), create_using=nx.DiGraph)
-
-    # Keep the repository's existing intervention order: descending number of
-    # reachable descendants, with the task output excluded from interventions.
     reachability = graph.copy()
     for source in range(graph.shape[0]):
         for target in range(graph.shape[1]):
             if source != target and nx.has_path(nx_graph, source, target):
                 reachability[source, target] = 1
     order = np.flip(np.argsort(reachability.sum(axis=1))).tolist()
+    return [int(i) for i in order if int(i) != task_index]
+
+
+def clean_curves(model: CausalCGM, graph: np.ndarray, x: torch.Tensor,
+                 truth: torch.Tensor, *, install_graph: bool = True,
+                 intervention_order: list[int] | None = None) -> list[dict]:
+    """Mirror interventions_from_root's three scores, without perturbing x."""
+    graph_tensor = torch.as_tensor(graph)
     task_index = truth.shape[1] - 1
-    order = [int(i) for i in order if int(i) != task_index]
+    order = (intervention_order_from_graph(graph, task_index)
+             if intervention_order is None else list(intervention_order))
+    if task_index in order or set(order) != set(range(task_index)):
+        raise ValueError("Intervention order must list every concept once and omit the task")
 
     if install_graph:
         model.concept_embedder.eq_model.fc1.weight = torch.nn.Parameter(
@@ -101,7 +107,8 @@ def clean_curves(model: CausalCGM, graph: np.ndarray, x: torch.Tensor,
 
 
 def run_graph_folder(result_root: Path, seed: int,
-                     x_test: torch.Tensor, truth: torch.Tensor) -> int:
+                     x_test: torch.Tensor, truth: torch.Tensor,
+                     intervention_order: list[int]) -> int:
     graph_dir = result_root / "graphs"
     if not graph_dir.is_dir():
         return 0
@@ -127,7 +134,8 @@ def run_graph_folder(result_root: Path, seed: int,
                           0.0, probabilistic=False, no_out_task=False)
         state = torch.load(checkpoint, map_location="cpu")
         model.load_state_dict(state.get("state_dict", state))
-        rows = clean_curves(model, graph, x_test, truth)
+        rows = clean_curves(model, graph, x_test, truth,
+                            intervention_order=intervention_order)
         curve_values = {curve: [] for curve in CURVES}
         for row in rows:
             row.update({"base_kind": result_root.name, "variant": variant,
@@ -167,7 +175,8 @@ def run_graph_folder(result_root: Path, seed: int,
 
 
 def run_main_baselines(result_root: Path, x_test: torch.Tensor,
-                       truth: torch.Tensor, seed: int) -> int:
+                       truth: torch.Tensor, seed: int,
+                       intervention_order: list[int]) -> int:
     """Process the explicit best-checkpoint files written by reproduce_cgm/run.py."""
     checkpoint_root = result_root / "checkpoints"
     graph_root = result_root / "learned_graphs"
@@ -203,7 +212,9 @@ def run_main_baselines(result_root: Path, x_test: torch.Tensor,
                           0.0, probabilistic=False, no_out_task=False)
         state = torch.load(checkpoint, map_location="cpu")
         model.load_state_dict(state.get("state_dict", state))
-        curve_rows = clean_curves(model, graph, x_test, truth, install_graph=install_graph)
+        curve_rows = clean_curves(model, graph, x_test, truth,
+                                  install_graph=install_graph,
+                                  intervention_order=intervention_order)
         with torch.no_grad():
             prediction = model(x_test)
         truth_np = truth.numpy()
@@ -278,7 +289,8 @@ def run_main_baselines(result_root: Path, x_test: torch.Tensor,
 
 def run_component_freezing(result_root: Path, seed: int,
                            x_test: torch.Tensor, truth: torch.Tensor,
-                           concept_names: list[str] | None = None) -> int:
+                           concept_names: list[str] | None = None,
+                           intervention_order: list[int] | None = None) -> int:
     """Write clean curves grouped by freeze mode, with graph variants overlaid."""
     freeze_modes = (
         "resnet_only", "resnet_encoder", "resnet_encoder_generators",
@@ -342,7 +354,8 @@ def run_component_freezing(result_root: Path, seed: int,
                                   0.0, probabilistic=False, no_out_task=False)
                 state = torch.load(checkpoint, map_location="cpu")
                 model.load_state_dict(state.get("state_dict", state))
-                curve_rows = clean_curves(model, graph, x_test, truth)
+                curve_rows = clean_curves(model, graph, x_test, truth,
+                                          intervention_order=intervention_order)
                 with torch.no_grad():
                     prediction = model(x_test)
                 truth_np = truth.numpy()
@@ -591,19 +604,22 @@ def main() -> None:
     (*_, x_test, c_test, y_test, _, _, concept_names) = load_preprocessed_data(str(args.data_root))
     x_test = x_test.float()
     truth = torch.cat((c_test.float(), y_test.float()), dim=1)
+    supplied_graph = load_dag("celeba")[0].numpy().astype(np.int64)
+    shared_order = intervention_order_from_graph(supplied_graph, truth.shape[1] - 1)
     if args.main_baselines:
-        count = run_main_baselines(result_root, x_test, truth, args.seed)
+        count = run_main_baselines(result_root, x_test, truth, args.seed, shared_order)
         if not count:
             raise RuntimeError("No explicit baseline checkpoints found. Rerun the main experiment with the updated run.py first.")
     elif (result_root / "resnet_only").is_dir() or (result_root / "resnet_encoder").is_dir():
-        count = run_component_freezing(result_root, args.seed, x_test, truth, concept_names)
+        count = run_component_freezing(result_root, args.seed, x_test, truth,
+                                       concept_names, shared_order)
         if not count:
             raise RuntimeError("No component-freezing checkpoints found; wait for runs to finish or check their checkpoint folders.")
     else:
         graph_dirs = sorted({path.parent.parent for path in result_root.rglob("graphs/*.npy")})
         if not graph_dirs:
             parser.error(f"No graph folders found beneath {result_root}")
-        count = sum(run_graph_folder(folder, args.seed, x_test, truth)
+        count = sum(run_graph_folder(folder, args.seed, x_test, truth, shared_order)
                     for folder in graph_dirs)
         if not count:
             raise RuntimeError("No graph checkpoints found; wait for runs to finish or check their checkpoint folders.")
